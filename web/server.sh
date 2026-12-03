@@ -5,119 +5,73 @@
 # Date: 2026-06-26
 # License: LGPL 2.1 (https://github.com/abbaspour/oidc-bash/blob/main/LICENSE)
 #
-# server.sh: Starts Python's built-in HTTP server from web/public, executing cgi-bin/ scripts as CGI.
+# server.sh: serves a folder (default web/public) on 127.0.0.1 with lighttpd and web/lighttpd.conf.
+# The folder's cgi-bin/ entries run as CGI, and /callback runs cb.sh. It lists no directories,
+# hides dotfiles (except .well-known), caps request bodies and CGI time, and logs every request.
+#
+# This is only the local server. To put it on the internet, run web/tunnel.sh next to it.
 ##########################################################################################
 
 set -euo pipefail
 
+DIR="${BASH_SOURCE[0]%/*}"
+[ "$DIR" = "${BASH_SOURCE[0]}" ] && DIR="."
+DIR="$(cd "$DIR" && pwd -P)"
+readonly DIR
+
 declare port=1980
+declare bind='127.0.0.1'
+declare docroot="${DIR}/public"
+declare access_log='/dev/stderr'
+declare spool_dir=''
 
 function usage() {
     cat <<END >&2
-USAGE: $0 [-p port] [-h]
+USAGE: $0 [-p port] [-r docroot] [-b bind] [-l logfile] [-S spool_dir] [-h]
         -p port        # TCP port to listen on (default ${port})
+        -r docroot     # folder to serve, with any cgi-bin/ under it (default web/public)
+        -b bind        # address to listen on (default ${bind})
+        -l logfile     # access log (default stderr)
+        -S dir         # OAuth callback spool: cb.sh saves each response to <dir>/<state>.json
+                       # for callback-wait.sh, instead of showing it
         -h|?           # usage
 
 eg,
      $0 -p 8080
+     $0 -r ../my-app/public -S ../my-app/.state/callbacks
 END
     exit "$1"
 }
 
-while getopts "p:h?" opt; do
+while getopts "p:r:b:l:S:h?" opt; do
     case $opt in
     p) port=$OPTARG ;;
-    h|?) usage 0 ;;
+    r) docroot=$OPTARG ;;
+    b) bind=$OPTARG ;;
+    l) access_log=$OPTARG ;;
+    S) spool_dir=$OPTARG ;;
+    h | ?) usage 0 ;;
     *) usage 1 ;;
     esac
 done
 
-DIR="${BASH_SOURCE[0]%/*}"
-[ "$DIR" = "${BASH_SOURCE[0]}" ] && DIR="."
-cd "$DIR/public"
+command -v lighttpd >/dev/null || { echo >&2 "error: lighttpd not found (brew install lighttpd, or apt install lighttpd)"; exit 3; }
+[[ -d "${docroot}" ]] || { echo >&2 "ERROR: docroot not found: ${docroot}"; exit 1; }
 
-echo >&2 "Serving at       http://localhost:${port}/"
-echo >&2 "Callback URL:    http://localhost:${port}/cgi-bin/cb.sh"
-echo >&2 "Callback URL:    http://localhost:${port}/callback"
-echo >&2 "(Ctrl-C to stop)"
+# lighttpd.conf reads these; paths are resolved, as lighttpd doesn't follow symlinks
+OIDC_BASH_WEB_ROOT="$(cd "${docroot}" && pwd -P)"
+OIDC_BASH_WEB_BIND=${bind}
+OIDC_BASH_WEB_PORT=${port}
+OIDC_BASH_WEB_LOG=${access_log}
+OIDC_BASH_WEB_CB="${DIR}/public/cgi-bin/cb.sh"
+OIDC_BASH_CALLBACK_DIR=''
+if [[ -n "${spool_dir}" ]]; then
+    mkdir -p "${spool_dir}"
+    OIDC_BASH_CALLBACK_DIR="$(cd "${spool_dir}" && pwd -P)"
+fi
+: "${HOME:=/}"
+export OIDC_BASH_WEB_ROOT OIDC_BASH_WEB_BIND OIDC_BASH_WEB_PORT OIDC_BASH_WEB_LOG OIDC_BASH_WEB_CB OIDC_BASH_CALLBACK_DIR HOME
 
-exec python3 -c '
-import http.server, os, subprocess, sys
-
-def is_callback(path):
-    return path.split("?", 1)[0].rstrip("/").endswith("/callback")
-
-# CGIHTTPRequestHandler was removed in Python 3.15, so cgi-bin/ scripts are run here directly
-class Handler(http.server.SimpleHTTPRequestHandler):
-    def cgi_script(self):
-        path = self.path.split("?", 1)[0]
-        if not path.startswith("/cgi-bin/"):
-            return None
-        name = path[len("/cgi-bin/"):]
-        script = os.path.join(os.getcwd(), "cgi-bin", name)
-        if not name or "/" in name or name.startswith(".") or not os.path.isfile(script):
-            self.send_error(404, "No such CGI script")
-            return ""
-        if not os.access(script, os.X_OK):
-            self.send_error(403, "CGI script is not executable")
-            return ""
-        return script
-
-    def run_cgi(self, script):
-        query = self.path.split("?", 1)[1] if "?" in self.path else ""
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length > 0 else b""
-        env = dict(os.environ,
-                   GATEWAY_INTERFACE="CGI/1.1",
-                   SERVER_SOFTWARE=self.version_string(),
-                   SERVER_NAME=self.server.server_name,
-                   SERVER_PORT=str(self.server.server_port),
-                   SERVER_PROTOCOL=self.protocol_version,
-                   REQUEST_METHOD=self.command,
-                   SCRIPT_NAME=self.path.split("?", 1)[0],
-                   QUERY_STRING=query,
-                   REMOTE_ADDR=self.client_address[0],
-                   CONTENT_TYPE=self.headers.get("Content-Type", ""),
-                   CONTENT_LENGTH=str(len(body)))
-        for k, v in self.headers.items():
-            env["HTTP_" + k.upper().replace("-", "_")] = v
-        # stderr is inherited so the script logs straight to this terminal
-        result = subprocess.run([script], input=body, stdout=subprocess.PIPE, env=env)
-        if result.returncode != 0:
-            self.log_error("CGI script exit status %#x", result.returncode)
-        # the script emits its own headers and blank line, as the removed handler expected
-        self.send_response(200, "Script output follows")
-        self.flush_headers()
-        self.wfile.write(result.stdout)
-
-    def do_GET(self):
-        script = self.cgi_script()
-        if script is None:
-            return super().do_GET()
-        if script:
-            self.run_cgi(script)
-
-    def do_POST(self):
-        script = self.cgi_script()
-        if script is None:
-            return self.send_error(501, "Can only POST to CGI scripts")
-        if script:
-            self.run_cgi(script)
-
-    def guess_type(self, path):
-        # extension-less "callback" has no extension to guess from; force it to render as HTML
-        # instead of the application/octet-stream default (which browsers download rather than show)
-        if is_callback(path):
-            return "text/html"
-        return super().guess_type(path)
-
-    def end_headers(self):
-        # each redirect_uri hit carries a distinct code/state query string, so letting the
-        # browser cache a 200 and later reuse it via a headerless 304 risks replaying a stale
-        # Content-Type; disabling caching keeps every hit a fresh, correctly-typed response
-        if is_callback(self.path):
-            self.send_header("Cache-Control", "no-store")
-        super().end_headers()
-
-http.server.test(HandlerClass=Handler, port=int(sys.argv[1]))
-' "$port"
+echo >&2 "Serving ${OIDC_BASH_WEB_ROOT} at http://${bind}:${port}/"
+echo >&2 "Callback URL:    http://${bind}:${port}/callback${OIDC_BASH_CALLBACK_DIR:+  (saved to ${OIDC_BASH_CALLBACK_DIR})}"
+exec lighttpd -D -f "${DIR}/lighttpd.conf"

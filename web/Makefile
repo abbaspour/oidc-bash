@@ -1,16 +1,26 @@
 .DEFAULT_GOAL := server
 
-PORT       ?= 1980
-TOKEN_FILE ?= .tunnel-token
+PORT ?= 1980
+# extra tunnel.sh options, eg. TUNNEL_FLAGS="-p http2 -v" to watch the edge connections in detail
+TUNNEL_FLAGS ?=
 
--include .env
+.PHONY: server tunnel quick up up-quick
 
-.PHONY: server tunnel
-
+# the local server only: http://127.0.0.1:$(PORT)/
 server:
 	./server.sh -p $(PORT)
 
+# a tunnel to the server on $(PORT): named (TUNNEL_ID, TUNNEL_HOSTNAME from .env, .tunnel-token)
 tunnel:
-	@test -n "$(TUNNEL_ID)" || { echo "TUNNEL_ID not set -- add it to .env" >&2; exit 1; }
-	@echo "Tunnelling https://$(TUNNEL_HOSTNAME) -> http://localhost:$(PORT)"
-	cloudflared tunnel run --url http://localhost:$(PORT) --token-file $(TOKEN_FILE) $(TUNNEL_ID)
+	./tunnel.sh -u http://127.0.0.1:$(PORT) $(TUNNEL_FLAGS)
+
+# or quick: a throwaway *.trycloudflare.com host, no account needed
+quick:
+	./tunnel.sh -u http://127.0.0.1:$(PORT) -Q $(TUNNEL_FLAGS)
+
+# the server and a tunnel together; Ctrl-C stops both
+up:
+	$(MAKE) -j2 server tunnel
+
+up-quick:
+	$(MAKE) -j2 server quick

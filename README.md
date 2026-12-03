@@ -38,7 +38,13 @@ You'll see some code duplicate all authenticating against token endpoint however
 | [`token-exchange.sh`](./token-exchange.sh)             | Performs OAuth 2.0 Token Exchange (RFC 8693) to swap one token for another.                                                    |
 | [`revoke-refresh-token.sh`](./revoke-refresh-token.sh) | Revokes a refresh token via the `/oauth/revoke` endpoint (supports private key JWT); exits non-zero unless HTTP 2xx. |
 | [`logout.sh`](./logout.sh)                             | Performs RP-Initiated Logout via `/oidc/logout` (or federated/SAML logout variants).                                           |
-| [`web/server.sh`](./web/server.sh)                     | Starts a Python CGI HTTP server; serves a callback handler at `/cgi-bin/cb.sh` (default port 1980).                            |
+| [`web/server.sh`](./web/server.sh)                     | Serves a folder (`-r`, default `web/public`) on 127.0.0.1 with [lighttpd](https://www.lighttpd.net/) and the static [`web/lighttpd.conf`](./web/lighttpd.conf): CGI from `cgi-bin/`, `/callback` runs `cb.sh`; `-S dir` spools OAuth callbacks for `callback-wait.sh`. |
+| [`web/tunnel.sh`](./web/tunnel.sh)                     | Puts a local server on the internet with a named (`-H host`) or quick (`-Q`, `*.trycloudflare.com`) Cloudflare tunnel, checks the `-P` paths through it and prints `public_url=`. See [docs/tunnel.md](./docs/tunnel.md). |
+| [`callback-wait.sh`](./callback-wait.sh)               | Waits for the redirect `cb.sh` saved in spool mode (or takes a pasted URL `-F`), checks `state` and the RFC 9207 `iss`, prints `{code,state,iss}`. |
+| [`jwt/sign.sh`](./jwt/sign.sh)                         | Signs a compact JWS from any header and payload JSON (ES256, ES384, RS256/384/512, PS256/384/512).                              |
+| [`jwt/jwk.sh`](./jwt/jwk.sh)                           | Prints the public JWK of an EC or RSA PEM key, or its RFC 7638 thumbprint (`-t`), optionally as `kid` (`-K`).                   |
+| [`ca/build-jwks.sh`](./ca/build-jwks.sh)               | Builds a `jwks.json` from private key PEMs; `-T` uses the RFC 7638 thumbprint as `kid`, in bash only, without node.            |
+| [`client/build-cimd.sh`](./client/build-cimd.sh)       | Writes an OAuth Client ID Metadata Document (`client_id` is the URL it is served from) from a base URL.                         |
 | [`anonymous-token.sh`](./anonymous-token.sh)           | Requests an anonymous session and access token from `/anonymous/token` (supports metadata, renewal, and a curl cookie jar).    |
 | [`anonymous-logout.sh`](./anonymous-logout.sh)         | Ends an anonymous session at `/anonymous/logout` and removes the `auth0_anon` cookie from the curl cookie jar.                 |
 | [`e-authorize.sh`](./e-authorize.sh)                   | Auth0 Embedded Authorize (`/e/authorize`, First-Party Apps): interactive or single-step email OTP + MFA, returns an authorization code (`-T` exchanges it). |
@@ -52,7 +58,8 @@ When a private key JWT key (`-K`) is given, scripts authenticate with it only, a
 from `.env` (RFC 6749 2.3).
 
 Scripts need bash 4+ (`mapfile`, `${var^^}`). macOS ships bash 3.2, so install a newer one with `brew install bash`
-and make sure it comes first on `PATH`.
+and make sure it comes first on `PATH`. `web/server.sh` needs lighttpd 1.4.60+ (`brew install lighttpd` or
+`apt install lighttpd`), and `web/tunnel.sh` needs `cloudflared`.
 
 # Check
 ```bash
