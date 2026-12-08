@@ -64,12 +64,13 @@ DOMAIN=${DOMAIN#http://}
 DOMAIN=${DOMAIN%%/*}
 readonly DOMAIN
 
-readonly CACHE_DIR="${DIR}/.cache/${DOMAIN}"
+# OIDC_BASH_CACHE_DIR moves the cache, eg. for a test run or a tool that keeps its state elsewhere
+readonly CACHE_DIR="${OIDC_BASH_CACHE_DIR:-${DIR}/.cache}/${DOMAIN}"
 readonly CACHE_FILE="${CACHE_DIR}/openid-configuration"
 
 declare discovery_json=''
 
-if [[ ${opt_force} -eq 0 && -s "${CACHE_FILE}" ]]; then
+if [[ ${opt_force} -eq 0 ]] && jq -e 'type == "object"' "${CACHE_FILE}" >/dev/null 2>&1; then
     [[ ${opt_verbose} -eq 1 ]] && echo >&2 "> using cache ${CACHE_FILE}"
     discovery_json=$(cat "${CACHE_FILE}")
 else
@@ -77,9 +78,14 @@ else
     discovery_json=$(curl -s -k --header "accept: application/json" --url "https://${DOMAIN}/.well-known/openid-configuration" || true)
 
     # only cache well-formed JSON (pretty-printed for readability); silently ignore
-    # any failure to create the cache dir/file
+    # any failure to create the cache dir/file. An empty or invalid answer is never cached: it
+    # would be served as "discovered" until someone wiped the cache
     declare pretty_json
-    if pretty_json=$(echo "${discovery_json}" | jq . 2>/dev/null); then
+    if ! pretty_json=$(echo "${discovery_json}" | jq -e 'type == "object"' >/dev/null 2>&1 && echo "${discovery_json}" | jq . 2>/dev/null); then
+        echo >&2 "ERROR: no OpenID configuration at https://${DOMAIN}/.well-known/openid-configuration"
+        exit 1
+    fi
+    if [[ -n "${pretty_json}" ]]; then
         if mkdir -p "${CACHE_DIR}" 2>/dev/null && echo "${pretty_json}" >"${CACHE_FILE}.tmp" 2>/dev/null; then
             mv "${CACHE_FILE}.tmp" "${CACHE_FILE}" 2>/dev/null || rm -f "${CACHE_FILE}.tmp"
         fi
